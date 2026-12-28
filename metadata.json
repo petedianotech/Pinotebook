@@ -1,0 +1,6 @@
+{
+  "name": "Pinotebook",
+  "description": "Offline glassmorphic notes and tasks app with 6 developer dark themes, inline photos, PDF export, and custom sliding reminders. Uses zero data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

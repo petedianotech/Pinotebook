@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Pinotebook</string>
+    <string name="nav_notes">Notes</string>
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_completed">Done</string>
+    <string name="nav_themes">Themes</string>
+    <string name="search_notes_hint">Search notes…</string>
+    <string name="search_tasks_hint">Search tasks…</string>
+    <string name="empty_notes_title">Your notebook is ready</string>
+    <string name="empty_notes_subtitle">Tap + to write a note with inline photos, code-friendly formatting, and PDF export.</string>
+    <string name="empty_tasks_title">All clear for now</string>
+    <string name="empty_tasks_subtitle">Tap + to add a task with a sliding date &amp; time reminder that works offline.</string>
+    <string name="empty_completed_title">Nothing completed yet</string>
+    <string name="empty_completed_subtitle">Mark notes or tasks complete to see them neatly grouped by category here.</string>
+    <string name="notification_channel_name">Task Reminders</string>
+    <string name="notification_channel_desc">Offline alerts for your scheduled Pinotebook tasks.</string>
+    <string name="action_mark_done">Mark done</string>
+</resources>
