@@ -14,6 +14,17 @@ enum class TaskPriority(val label: String, val sortRank: Int) {
     }
 }
 
+enum class TaskRepeat(val label: String) {
+    NONE("Once"),
+    DAILY("Daily"),
+    WEEKLY("Weekly");
+
+    companion object {
+        fun fromName(value: String): TaskRepeat =
+            entries.firstOrNull { it.name == value } ?: NONE
+    }
+}
+
 @Entity(tableName = "notes")
 data class NoteEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -40,6 +51,7 @@ data class TaskEntity(
     val priority: String = TaskPriority.MEDIUM.name,
     val dueAtMillis: Long? = null,
     val reminderEnabled: Boolean = false,
+    val repeatRule: String = TaskRepeat.NONE.name,
     val isCompleted: Boolean = false,
     val completedAtMillis: Long? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),

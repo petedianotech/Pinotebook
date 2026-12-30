@@ -60,6 +60,7 @@ object BackupHelper {
                     .put("priority", t.priority)
                     .put("dueAtMillis", t.dueAtMillis ?: JSONObject.NULL)
                     .put("reminderEnabled", t.reminderEnabled)
+                    .put("repeatRule", t.repeatRule)
                     .put("isCompleted", t.isCompleted)
                     .put("completedAtMillis", t.completedAtMillis ?: JSONObject.NULL)
                     .put("createdAtMillis", t.createdAtMillis)
@@ -127,6 +128,7 @@ object BackupHelper {
                         priority = o.optString("priority", "MEDIUM"),
                         dueAtMillis = dueAt,
                         reminderEnabled = o.optBoolean("reminderEnabled", false),
+                        repeatRule = o.optString("repeatRule", "NONE"),
                         isCompleted = o.optBoolean("isCompleted", false),
                         completedAtMillis = completedAt,
                         createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),

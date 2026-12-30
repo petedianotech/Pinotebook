@@ -66,6 +66,7 @@ import com.example.R
 import com.example.data.CategoryEntity
 import com.example.data.TaskEntity
 import com.example.data.TaskPriority
+import com.example.data.TaskRepeat
 import com.example.notifications.ReminderScheduler
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.GlassCard
@@ -75,6 +76,7 @@ import com.example.ui.components.GlassSearchField
 import com.example.ui.components.SlidingDateTimePicker
 import com.example.ui.theme.LocalPinotebookPalette
 import com.example.util.DateTimeFormatters
+import java.util.Calendar
 
 @Composable
 fun TasksScreen(
@@ -96,7 +98,8 @@ fun TasksScreen(
         category: String,
         priority: TaskPriority,
         dueAtMillis: Long?,
-        reminderEnabled: Boolean
+        reminderEnabled: Boolean,
+        repeatRule: TaskRepeat
     ) -> Unit,
     onToggleComplete: (TaskEntity) -> Unit,
     onDeleteTask: (TaskEntity) -> Unit,
@@ -216,20 +219,57 @@ fun TasksScreen(
                 )
             }
         } else {
+            val groupedTasks = remember(filteredTasks) {
+                val now = System.currentTimeMillis()
+                val todayCal = Calendar.getInstance()
+                val overdue = mutableListOf<TaskEntity>()
+                val today = mutableListOf<TaskEntity>()
+                val upcoming = mutableListOf<TaskEntity>()
+                val later = mutableListOf<TaskEntity>()
+                filteredTasks.forEach { t ->
+                    val due = t.dueAtMillis
+                    when {
+                        due == null -> later.add(t)
+                        due < now -> overdue.add(t)
+                        DateTimeFormatters.isSameDay(
+                            todayCal,
+                            Calendar.getInstance().apply { timeInMillis = due }
+                        ) -> today.add(t)
+                        else -> upcoming.add(t)
+                    }
+                }
+                buildList {
+                    if (overdue.isNotEmpty()) add("Overdue" to overdue)
+                    if (today.isNotEmpty()) add("Today" to today)
+                    if (upcoming.isNotEmpty()) add("Upcoming" to upcoming)
+                    if (later.isNotEmpty()) add("No date" to later)
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 104.dp, top = 4.dp)
             ) {
-                items(filteredTasks, key = { it.id }) { task ->
-                    TaskCard(
-                        task = task,
-                        categoryColor = categoryColorMap[task.category] ?: palette.primary,
-                        use24HourTime = use24HourTime,
-                        onClick = { onEditTask(task) },
-                        onToggleComplete = { onToggleComplete(task) },
-                        onDelete = { pendingDelete = task }
-                    )
+                groupedTasks.forEach { (sectionLabel, sectionTasks) ->
+                    item(key = "section_$sectionLabel") {
+                        Text(
+                            text = "$sectionLabel (${sectionTasks.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (sectionLabel == "Overdue") palette.danger else palette.textSecondary,
+                            modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(sectionTasks, key = { it.id }) { task ->
+                        TaskCard(
+                            task = task,
+                            categoryColor = categoryColorMap[task.category] ?: palette.primary,
+                            use24HourTime = use24HourTime,
+                            onClick = { onEditTask(task) },
+                            onToggleComplete = { onToggleComplete(task) },
+                            onDelete = { pendingDelete = task }
+                        )
+                    }
                 }
             }
         }
@@ -241,8 +281,8 @@ fun TasksScreen(
             categories = categories,
             use24HourTime = use24HourTime,
             onDismiss = onDismissEditor,
-            onSave = { title, details, cat, priority, dueAt, remind ->
-                onSaveTask(showEditorForTask.id, title, details, cat, priority, dueAt, remind)
+            onSave = { title, details, cat, priority, dueAt, remind, repeat ->
+                onSaveTask(showEditorForTask.id, title, details, cat, priority, dueAt, remind, repeat)
                 onDismissEditor()
             },
             onToast = onToast
@@ -391,6 +431,15 @@ private fun TaskCard(
                             )
                         }
                     }
+
+                    val repeat = TaskRepeat.fromName(task.repeatRule)
+                    if (repeat != TaskRepeat.NONE) {
+                        GlassBadge(
+                            text = repeat.label,
+                            color = palette.secondary,
+                            horizontalPadding = 7.dp
+                        )
+                    }
                 }
             }
 
@@ -422,7 +471,8 @@ private fun TaskEditorBottomSheet(
         category: String,
         priority: TaskPriority,
         dueAtMillis: Long?,
-        reminderEnabled: Boolean
+        reminderEnabled: Boolean,
+        repeatRule: TaskRepeat
     ) -> Unit,
     onToast: (String) -> Unit
 ) {
@@ -435,6 +485,7 @@ private fun TaskEditorBottomSheet(
         mutableStateOf(initialTask.category.ifBlank { categories.firstOrNull()?.name ?: "Personal" })
     }
     var priority by remember { mutableStateOf(TaskPriority.fromName(initialTask.priority)) }
+    var repeatRule by remember { mutableStateOf(TaskRepeat.fromName(initialTask.repeatRule)) }
     var hasSchedule by remember { mutableStateOf(initialTask.dueAtMillis != null || initialTask.id == 0L) }
     var reminderEnabled by remember { mutableStateOf(initialTask.reminderEnabled || initialTask.id == 0L) }
     var selectedMillis by remember {
@@ -490,7 +541,8 @@ private fun TaskEditorBottomSheet(
                             category,
                             priority,
                             if (hasSchedule) selectedMillis else null,
-                            hasSchedule && reminderEnabled
+                            hasSchedule && reminderEnabled,
+                            if (hasSchedule) repeatRule else TaskRepeat.NONE
                         )
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -671,6 +723,25 @@ private fun TaskEditorBottomSheet(
 
             // Custom original sliding Date & Time Picker!
             if (hasSchedule) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Repeat",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.textSecondary,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    TaskRepeat.entries.forEach { option ->
+                        GlassFilterChip(
+                            label = option.label,
+                            selected = repeatRule == option,
+                            onClick = { repeatRule = option }
+                        )
+                    }
+                }
                 SlidingDateTimePicker(
                     selectedMillis = selectedMillis,
                     use24Hour = use24HourTime,

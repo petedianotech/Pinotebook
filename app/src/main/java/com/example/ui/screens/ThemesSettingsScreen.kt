@@ -49,7 +49,7 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -125,6 +125,7 @@ fun ThemesSettingsScreen(
     onExportBackupJson: suspend () -> String,
     onImportBackupJson: (String) -> Unit,
     onTestNotification: () -> Unit,
+    onDelayedTestNotification: () -> Unit,
     onToast: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -520,7 +521,7 @@ fun ThemesSettingsScreen(
             GlassCard(shape = RoundedCornerShape(18.dp)) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingsSwitchRow(
-                        icon = Icons.Rounded.VolumeUp,
+                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
                         iconTint = palette.primary,
                         title = "Reminder Sound",
                         subtitle = "Play notification chime on task alerts",
@@ -581,6 +582,21 @@ fun ThemesSettingsScreen(
                                             text = "Test Alert",
                                             style = MaterialTheme.typography.labelLarge,
                                             color = palette.primary,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
+                                item {
+                                    Surface(
+                                        onClick = onDelayedTestNotification,
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = palette.surface,
+                                        modifier = Modifier.testTag("delayed_test_notification_button")
+                                    ) {
+                                        Text(
+                                            text = "Test in 10s",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = palette.secondary,
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                         )
                                     }

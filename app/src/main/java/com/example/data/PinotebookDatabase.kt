@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +12,7 @@ import kotlinx.coroutines.launch
 
 @Database(
     entities = [NoteEntity::class, TaskEntity::class, CategoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class PinotebookDatabase : RoomDatabase() {
@@ -22,6 +23,14 @@ abstract class PinotebookDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: PinotebookDatabase? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE tasks ADD COLUMN repeatRule TEXT NOT NULL DEFAULT 'NONE'"
+                )
+            }
+        }
 
         val DEFAULT_CATEGORIES = listOf(
             CategoryEntity(name = "Personal", colorHex = 0xFF38BDF8L, sortOrder = 0),
@@ -39,6 +48,7 @@ abstract class PinotebookDatabase : RoomDatabase() {
                     PinotebookDatabase::class.java,
                     "pinotebook_local.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

@@ -1,7 +1,9 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import androidx.core.content.IntentCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -88,7 +90,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent, isFreshLaunch = savedInstanceState == null)
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -105,12 +107,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent, isFreshLaunch = true)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
-        if (intent?.getStringExtra("open_tab") == "tasks") {
+    private fun handleIncomingIntent(intent: Intent?, isFreshLaunch: Boolean) {
+        if (intent == null) return
+        if (intent.getStringExtra("open_tab") == "tasks") {
             viewModel.selectTab(MainTab.TASKS)
+            return
+        }
+        if (isFreshLaunch && intent.action == Intent.ACTION_SEND) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val sharedTitle = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            val sharedImage = if (intent.type?.startsWith("image/") == true) {
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                null
+            }
+            if (sharedText.isNotBlank() || sharedImage != null) {
+                viewModel.createNoteFromSharedContent(
+                    title = sharedTitle,
+                    sharedText = sharedText,
+                    imageUri = sharedImage
+                )
+            }
         }
     }
 }
@@ -434,6 +454,7 @@ private fun PinotebookRoot(viewModel: PinotebookViewModel) {
                                         onExportBackupJson = viewModel::exportBackupJson,
                                         onImportBackupJson = viewModel::importBackupJson,
                                         onTestNotification = viewModel::sendTestNotification,
+                                        onDelayedTestNotification = viewModel::sendDelayedTestNotification,
                                         onToast = viewModel::showToast
                                     )
                                 }

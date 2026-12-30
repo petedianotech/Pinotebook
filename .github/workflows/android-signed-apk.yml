@@ -40,13 +40,25 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Configure Gradle wrapper & cache
         uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: false
+
+      - name: Verify Android SDK & accept licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_DIR" ] || [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK directory not found on runner."
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+          echo "Using Android SDK at $SDK_DIR"
 
       - name: Validate required signing secrets
         env:
@@ -61,15 +73,17 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
           keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias upload >/dev/null
           echo "Keystore decoded and verified alias 'upload'."
 
       - name: Ensure monotonic versionCode so APK always updates previous install
+        env:
+          VERSION_NAME_OVERRIDE: ${{ inputs.version_name_override }}
         run: |
           NEXT_VERSION_CODE=$((100 + ${{ github.run_number }}))
-          if [ -n "${{ inputs.version_name_override }}" ]; then
-            NEXT_VERSION_NAME="${{ inputs.version_name_override }}"
+          if [ -n "$VERSION_NAME_OVERRIDE" ]; then
+            NEXT_VERSION_NAME="$VERSION_NAME_OVERRIDE"
           else
             NEXT_VERSION_NAME="1.0.${{ github.run_number }}"
           fi
@@ -92,8 +106,12 @@ jobs:
             echo "::error::Release APK was not produced at $APK_SRC"
             exit 1
           fi
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_SRC"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
+          else
+            echo "::warning::apksigner not found; skipping verbose signature dump."
+          fi
           OUT_APK="Pinotebook-v${VERSION_NAME}-b${VERSION_CODE}.apk"
           cp "$APK_SRC" "$OUT_APK"
           echo "OUT_APK=$OUT_APK" >> "$GITHUB_ENV"
@@ -107,17 +125,20 @@ jobs:
           retention-days: 90
 
       - name: Publish signed APK to GitHub Release
-        uses: softprops/action-github-release@v2
-        with:
-          tag_name: v${{ env.VERSION_NAME }}
-          name: Pinotebook v${{ env.VERSION_NAME }} (Build ${{ env.VERSION_CODE }})
-          body: |
-            Signed release APK built automatically from commit `${{ github.sha }}`.
-            - **Package ID:** `com.aistudio.pinotebook.vktrmq`
-            - **Version Code:** `${{ env.VERSION_CODE }}`
-            - Installs cleanly over previous Pinotebook builds signed with the same upload key without losing your offline notes or tasks.
-          files: ${{ env.OUT_APK }}
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${VERSION_NAME}"
+          NOTES=$(printf 'Signed release APK built automatically from commit `%s`.\n- **Package ID:** `com.aistudio.pinotebook.vktrmq`\n- **Version Code:** `%s`\n- Installs cleanly over previous Pinotebook builds signed with the same upload key without losing your offline notes or tasks.' "$GITHUB_SHA" "$VERSION_CODE")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT_APK" --clobber
+          else
+            gh release create "$TAG" "$OUT_APK" \
+              --target "$GITHUB_SHA" \
+              --title "Pinotebook v${VERSION_NAME} (Build ${VERSION_CODE})" \
+              --notes "$NOTES" \
+              --latest
+          fi
 
       - name: Always wipe decoded keystore from runner
         if: always()

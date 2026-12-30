@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.Coil
+import coil.annotation.ExperimentalCoilApi
 import com.example.PinotebookApp
 import com.example.data.AppSettings
 import com.example.data.CategoryEntity
@@ -13,8 +14,10 @@ import com.example.data.NoteBlock
 import com.example.data.NoteEntity
 import com.example.data.TaskEntity
 import com.example.data.TaskPriority
+import com.example.data.TaskRepeat
 import com.example.notifications.ReminderScheduler
 import com.example.notifications.TaskReminderReceiver
+import com.example.util.DateTimeFormatters
 import com.example.util.ImageStorageManager
 import com.example.util.ThumbnailCache
 import kotlinx.coroutines.Dispatchers
@@ -189,7 +192,8 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
         category: String,
         priority: TaskPriority,
         dueAtMillis: Long?,
-        reminderEnabled: Boolean
+        reminderEnabled: Boolean,
+        repeatRule: TaskRepeat = TaskRepeat.NONE
     ) {
         if (title.isBlank()) {
             _toastMessage.tryEmit("Please enter a task title")
@@ -205,6 +209,7 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
                 priority = priority.name,
                 dueAtMillis = dueAtMillis,
                 reminderEnabled = reminderEnabled && dueAtMillis != null,
+                repeatRule = repeatRule.name,
                 isCompleted = existing?.isCompleted ?: false,
                 completedAtMillis = existing?.completedAtMillis,
                 createdAtMillis = existing?.createdAtMillis ?: System.currentTimeMillis()
@@ -213,6 +218,7 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
             val savedTask = task.copy(id = savedId)
             val currentSettings = settings.value
             // Always schedule/cancel alarms on IO thread so UI never freezes
+            val now = System.currentTimeMillis()
             withContext(Dispatchers.IO) {
                 if (savedTask.reminderEnabled && savedTask.dueAtMillis != null) {
                     ReminderScheduler.schedule(
@@ -225,17 +231,48 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
                     ReminderScheduler.cancel(app, savedId)
                 }
             }
-            _toastMessage.tryEmit(
-                if (existingId == 0L) "Task saved" else "Task updated"
-            )
+            val msg = when {
+                savedTask.reminderEnabled && savedTask.dueAtMillis != null && savedTask.dueAtMillis > now ->
+                    "Reminder set · ${DateTimeFormatters.formatRelativeRemaining(savedTask.dueAtMillis, now)}"
+                savedTask.reminderEnabled && savedTask.dueAtMillis != null ->
+                    "Task saved (pick a future time for alert)"
+                existingId == 0L -> "Task saved"
+                else -> "Task updated"
+            }
+            _toastMessage.tryEmit(msg)
         }
     }
 
     fun toggleTaskComplete(task: TaskEntity) {
         viewModelScope.launch {
+            val currentSettings = settings.value
+            val repeat = TaskRepeat.fromName(task.repeatRule)
+            if (!task.isCompleted && repeat != TaskRepeat.NONE) {
+                val now = System.currentTimeMillis()
+                val nextDue = ReminderScheduler.nextRecurringDueMillis(task.dueAtMillis ?: now, task.repeatRule)
+                val nextTask = task.copy(
+                    dueAtMillis = nextDue,
+                    reminderEnabled = nextDue != null,
+                    isCompleted = false,
+                    completedAtMillis = null,
+                    updatedAtMillis = now
+                )
+                repository.saveTask(nextTask)
+                withContext(Dispatchers.IO) {
+                    ReminderScheduler.schedule(
+                        app,
+                        nextTask,
+                        soundEnabled = currentSettings.notificationSound,
+                        vibrateEnabled = currentSettings.notificationVibrate
+                    )
+                }
+                val whenText = nextDue?.let { DateTimeFormatters.formatShortDate(it) } ?: "next cycle"
+                _toastMessage.tryEmit("Scheduled next ${repeat.label.lowercase()} alert for $whenText")
+                return@launch
+            }
+
             val next = !task.isCompleted
             repository.setTaskCompleted(task.id, next)
-            val currentSettings = settings.value
             withContext(Dispatchers.IO) {
                 if (next) {
                     ReminderScheduler.cancel(app, task.id)
@@ -431,6 +468,7 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    @OptIn(ExperimentalCoilApi::class)
     fun clearThumbnailCache() {
         viewModelScope.launch {
             ThumbnailCache.clear()
@@ -460,6 +498,35 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun createNoteFromSharedContent(title: String, sharedText: String, imageUri: Uri?) {
+        viewModelScope.launch {
+            val blocks = mutableListOf<NoteBlock>()
+            if (sharedText.isNotBlank()) {
+                blocks.add(NoteBlock.text(sharedText.take(50_000)))
+            }
+            if (imageUri != null) {
+                val path = importPickedPhoto(imageUri)
+                if (path != null) {
+                    blocks.add(NoteBlock.image(path))
+                }
+            }
+            if (blocks.isEmpty()) return@launch
+            val savedId = repository.saveNote(
+                existingId = 0L,
+                title = title.ifBlank { "Shared Note" },
+                blocks = blocks,
+                category = settings.value.defaultCategory,
+                isPinned = false,
+                isCompleted = false,
+                completedAtMillis = null,
+                useMonospace = settings.value.defaultMonospace,
+                createdAtMillis = System.currentTimeMillis()
+            )
+            _editingNoteId.value = savedId
+            _toastMessage.tryEmit("Saved shared content to Pinotebook")
+        }
+    }
+
     fun sendTestNotification() {
         if (!ReminderScheduler.hasNotificationPermission(app)) {
             _toastMessage.tryEmit("Please allow notifications first")
@@ -479,6 +546,23 @@ class PinotebookViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
         _toastMessage.tryEmit("Test reminder sent")
+    }
+
+    fun sendDelayedTestNotification() {
+        if (!ReminderScheduler.hasNotificationPermission(app)) {
+            _toastMessage.tryEmit("Please allow notifications first")
+            return
+        }
+        val currentSettings = settings.value
+        viewModelScope.launch(Dispatchers.IO) {
+            ReminderScheduler.scheduleDelayedTest(
+                context = app,
+                delaySeconds = 10,
+                soundEnabled = currentSettings.notificationSound,
+                vibrateEnabled = currentSettings.notificationVibrate
+            )
+        }
+        _toastMessage.tryEmit("Alarm scheduled! Minimize app — fires in 10s")
     }
 
     fun refreshCacheSize() {

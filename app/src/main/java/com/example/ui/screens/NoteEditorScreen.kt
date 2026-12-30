@@ -38,11 +38,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -65,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -165,12 +168,30 @@ fun NoteEditorScreen(
     var pendingSaveFile by remember { mutableStateOf<Pair<File, ExportFormat>?>(null) }
     var saveDirtyCounter by remember { mutableStateOf(0) }
     var hasUserEdited by remember { mutableStateOf(false) }
+    val undoStack = remember { mutableStateListOf<List<NoteBlock>>() }
+    var lastUndoSnapshotChars by remember { mutableStateOf(0) }
 
     val totalChars by remember {
         derivedStateOf { NoteBlockSerializer.totalTextChars(blocks) }
     }
     val showCharLimit by remember {
         derivedStateOf { totalChars >= NOTE_COUNTER_REVEAL_THRESHOLD }
+    }
+    val isBlankNewNote by remember {
+        derivedStateOf {
+            title.isEmpty() && blocks.size == 1 &&
+                blocks.first().type == BlockType.TEXT &&
+                blocks.first().text.isEmpty()
+        }
+    }
+    val noteStats by remember {
+        derivedStateOf {
+            val allText = blocks.filter { it.type == BlockType.TEXT }.joinToString(" ") { it.text }.trim()
+            val words = if (allText.isEmpty()) 0 else allText.split(Regex("\\s+")).count { it.isNotBlank() }
+            val photos = blocks.count { it.type == BlockType.IMAGE }
+            val readMinutes = ((words + 199) / 200).coerceAtLeast(if (words > 0) 1 else 0)
+            Triple(words, photos, readMinutes)
+        }
     }
 
     // Load existing note safely once
@@ -240,6 +261,64 @@ fun NoteEditorScreen(
         saveDirtyCounter++
     }
 
+    fun pushUndoSnapshot(snapshot: List<NoteBlock> = blocks) {
+        if (undoStack.lastOrNull() == snapshot) return
+        if (undoStack.size >= 20) undoStack.removeAt(0)
+        undoStack.add(snapshot)
+        lastUndoSnapshotChars = NoteBlockSerializer.totalTextChars(snapshot)
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        blocks = prev
+        textValues.clear()
+        prev.forEach { b ->
+            if (b.type == BlockType.TEXT) {
+                textValues[b.id] = TextFieldValue(b.text, TextRange(b.text.length))
+            }
+        }
+        activeBlockId = prev.lastOrNull { it.type == BlockType.TEXT }?.id
+        lastUndoSnapshotChars = NoteBlockSerializer.totalTextChars(prev)
+        markDirty()
+    }
+
+    fun applyTemplate(templateTitle: String, templateBody: String) {
+        pushUndoSnapshot()
+        val trimmedBody = templateBody.take(NOTE_MAX_CHARS)
+        val firstBlock = blocks.firstOrNull { it.type == BlockType.TEXT } ?: NoteBlock.text()
+        title = templateTitle
+        val updatedBlock = firstBlock.copy(text = trimmedBody)
+        blocks = listOf(updatedBlock)
+        textValues.clear()
+        textValues[updatedBlock.id] = TextFieldValue(trimmedBody, TextRange(trimmedBody.length))
+        activeBlockId = updatedBlock.id
+        markDirty()
+    }
+
+    fun insertChecklistAtCursor() {
+        val targetBlock = activeBlockId?.let { id -> blocks.firstOrNull { it.id == id && it.type == BlockType.TEXT } }
+            ?: blocks.lastOrNull { it.type == BlockType.TEXT }
+            ?: return
+        val otherChars = totalChars - targetBlock.text.length
+        val allowed = (NOTE_MAX_CHARS - otherChars).coerceAtLeast(0)
+        val currentValue = textValues[targetBlock.id] ?: TextFieldValue(targetBlock.text, TextRange(targetBlock.text.length))
+        val cursor = currentValue.selection.start.coerceIn(0, targetBlock.text.length)
+        val needsNewline = cursor > 0 && targetBlock.text[cursor - 1] != '\n'
+        val insertion = if (needsNewline) "\n- [ ] " else "- [ ] "
+        if (targetBlock.text.length + insertion.length > allowed) {
+            onToast("Reached 50,000 character note limit")
+            return
+        }
+        pushUndoSnapshot()
+        val newText = targetBlock.text.substring(0, cursor) + insertion + targetBlock.text.substring(cursor)
+        val nextCursor = cursor + insertion.length
+        textValues[targetBlock.id] = TextFieldValue(newText, TextRange(nextCursor))
+        blocks = blocks.map { if (it.id == targetBlock.id) it.copy(text = newText) else it }
+        activeBlockId = targetBlock.id
+        markDirty()
+    }
+
     // Zero-permission Android Photo Picker
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -250,6 +329,7 @@ fun NoteEditorScreen(
                 val path = onImportPhoto(uri)
                 isImportingPhoto = false
                 if (path != null) {
+                    pushUndoSnapshot()
                     val targetId = activeBlockId
                         ?: blocks.lastOrNull { it.type == BlockType.TEXT }?.id
                     val cursorPos = targetId?.let { textValues[it]?.selection?.start } ?: 0
@@ -399,6 +479,20 @@ fun NoteEditorScreen(
                     )
                 }
 
+                if (undoStack.isNotEmpty()) {
+                    IconButton(
+                        onClick = { performUndo() },
+                        modifier = Modifier.testTag("editor_undo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Undo,
+                            contentDescription = "Undo last change",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = {
                         isPinned = !isPinned
@@ -515,6 +609,24 @@ fun NoteEditorScreen(
                     )
                 }
 
+                // Quick templates for brand-new blank notes
+                if (isBlankNewNote) {
+                    item(key = "quick_templates") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(NOTE_QUICK_TEMPLATES, key = { it.label }) { tpl ->
+                                GlassFilterChip(
+                                    label = tpl.label,
+                                    selected = false,
+                                    onClick = { applyTemplate(tpl.title, tpl.body) }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Ordered content blocks (text + inline photos!)
                 itemsIndexed(blocks, key = { _, block -> block.id }) { idx, block ->
                     when (block.type) {
@@ -555,6 +667,13 @@ fun NoteEditorScreen(
                                         }
                                         textValues[block.id] = clipped
                                         if (clipped.text != block.text) {
+                                            val delta = kotlin.math.abs(clipped.text.length - lastUndoSnapshotChars)
+                                            val typedNewline = clipped.text.length == block.text.length + 1 &&
+                                                clipped.selection.start > 0 &&
+                                                clipped.text[clipped.selection.start - 1] == '\n'
+                                            if (undoStack.isEmpty() || typedNewline || delta >= 16) {
+                                                pushUndoSnapshot(blocks)
+                                            }
                                             blocks = blocks.map {
                                                 if (it.id == block.id) it.copy(text = clipped.text) else it
                                             }
@@ -593,6 +712,7 @@ fun NoteEditorScreen(
                                 },
                                 onMoveUp = {
                                     if (idx > 0) {
+                                        pushUndoSnapshot()
                                         val m = blocks.toMutableList()
                                         val item = m.removeAt(idx)
                                         m.add(idx - 1, item)
@@ -602,6 +722,7 @@ fun NoteEditorScreen(
                                 },
                                 onMoveDown = {
                                     if (idx < blocks.lastIndex) {
+                                        pushUndoSnapshot()
                                         val m = blocks.toMutableList()
                                         val item = m.removeAt(idx)
                                         m.add(idx + 1, item)
@@ -610,6 +731,7 @@ fun NoteEditorScreen(
                                     }
                                 },
                                 onDelete = {
+                                    pushUndoSnapshot()
                                     blocks = NoteBlockSerializer.normalize(
                                         blocks.filterNot { it.id == block.id }
                                     )
@@ -677,6 +799,17 @@ fun NoteEditorScreen(
                         imageVector = Icons.Rounded.AddPhotoAlternate,
                         contentDescription = "Add inline photo",
                         tint = palette.primary
+                    )
+                }
+
+                IconButton(
+                    onClick = { insertChecklistAtCursor() },
+                    modifier = Modifier.testTag("editor_checklist_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Checklist,
+                        contentDescription = "Insert checklist item",
+                        tint = palette.textPrimary
                     )
                 }
 
@@ -765,6 +898,15 @@ fun NoteEditorScreen(
                     text = "Export Note",
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.textPrimary
+                )
+                val (wordCount, photoCount, readMinutes) = noteStats
+                GlassBadge(
+                    text = buildString {
+                        append("$wordCount ${if (wordCount == 1) "word" else "words"}")
+                        if (photoCount > 0) append(" · $photoCount ${if (photoCount == 1) "photo" else "photos"}")
+                        if (readMinutes > 0) append(" · ~$readMinutes min read")
+                    },
+                    color = palette.primary
                 )
                 Text(
                     text = "All attached photos stay embedded inside your PDF or HTML document.",
@@ -1073,3 +1215,32 @@ private fun ExportOptionRow(
         }
     }
 }
+
+private data class NoteTemplate(
+    val label: String,
+    val title: String,
+    val body: String
+)
+
+private val NOTE_QUICK_TEMPLATES = listOf(
+    NoteTemplate(
+        label = "Meeting",
+        title = "Meeting Notes",
+        body = "Date:\nAttendees:\n\nAgenda\n- [ ] \n\nDecisions\n- \n\nAction Items\n- [ ] "
+    ),
+    NoteTemplate(
+        label = "Checklist",
+        title = "Checklist",
+        body = "- [ ] \n- [ ] \n- [ ] "
+    ),
+    NoteTemplate(
+        label = "Bug Log",
+        title = "Bug Report",
+        body = "Issue:\n\nSteps to Reproduce\n1. \n2. \n\nExpected:\nActual:\n\nFix / Notes\n- [ ] "
+    ),
+    NoteTemplate(
+        label = "Journal",
+        title = "Daily Journal",
+        body = "Today's focus:\n- \n\nWins\n- \n\nIdeas & thoughts\n\n\nTomorrow\n- [ ] "
+    )
+)
